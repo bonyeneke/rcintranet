@@ -11,6 +11,7 @@ export function mailer() {
         headers: {'content-type': 'application/json'},
         body: JSON.stringify({
           to: Array.isArray(to) ? to : [to],
+          from: 'no_reply@publications.grantthornton.com.ng',
           subject,
           text
         }),
