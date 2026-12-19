@@ -1,4 +1,4 @@
-import {workflows} from './workflows.js';
+import {answerLabel, drcQuestions, workflows} from './workflows.js';
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 let db;
@@ -67,7 +67,7 @@ function overview() {
 function clientsPage(id) {
   if(!modes.some(canSee)) return missing('Module access required');
   const records=db.clients.filter(c=>matches(c.name,c.industry,c.office));
-  if(!id) return head('Clients','Use one client profile for domestic and international relationship checks.',group(admin()?btn('client','Add client',[],'primary'):'',canSee('DRC')?btn('csv','Download CSV'):''))+
+  if(!id) return head('Clients','Use one client profile for domestic and international relationship checks.',group(canAddClient()?btn('client','Add client',[],'primary'):'',canSee('DRC')?btn('csv','Download CSV'):''))+
     '<div class="toolbar">'+search('Search clients',filters.search)+'</div>'+
     panel('',table(['Client','Industry','Office',...modes.filter(canSee)],records.map(c=>[
       link(clientPath(c),c.name),esc(c.industry||'—'),esc(c.office||'—'),
@@ -131,7 +131,7 @@ function checkPage(id) {
     panel('Client associations',table(['Name','Relationship','Location'],db.parties.filter(p=>p.client===owner.id).map(p=>[esc(p.name),esc(p.relation),esc(p.location)]))+
       (c.mode==='DRC'?table(['Director','Type','Country'],db.directors.filter(p=>p.client===owner.id).map(p=>[esc(p.name),esc(p.type),esc(p.country)])):'') )+'</div>'+
     (manage?panel('Respondent roster',(manage&&!c.closed?'<div class="toolbar">'+btn('addRoster','Add respondent',[id])+link('reminders/'+id,'Preview reminder','button')+'</div>':'')+table(['Name','Joined','Left','Response','Action'],rows)):'')+
-    (manage?panel('Responses',table(['Respondent','Answer 1','Details',...(c.mode==='DRC'?['Answer 2','Details']:[])],Object.entries(c.responses).map(([staff,r])=>[esc(usersName(staff)),r.a1==='1'?'Yes':'No',esc(r.d1||'—'),...(c.mode==='DRC'?[r.a2==='1'?'Yes':'No',esc(r.d2||'—')]:[])]))):'');
+    (manage?panel('Responses',table(['Respondent',c.mode==='DRC'?drcQuestions[0]:'Relationship or issue identified?','Details',...(c.mode==='DRC'?[drcQuestions[1],'Details']:[])],Object.entries(c.responses).map(([staff,r])=>[esc(usersName(staff)),answerLabel(r.a1),esc(r.d1||'—'),...(c.mode==='DRC'?[answerLabel(r.a2),esc(r.d2||'—')]:[])]))):'');
 }
 function dailyReminders(checks) {
   const recipients=new Map();
@@ -147,9 +147,9 @@ function dailyReminders(checks) {
   return [...recipients.values()].sort((a,b)=>a.person.name.localeCompare(b.person.name));
 }
 function remindersPage(id) {
-  if(!canStart()) return missing('Check lead access required');
+  if(!canStart()) return missing('Check management access required');
   const check=id?get('checks',id):null;
-  if(id&&(!check||!canManage(check.mode))) return missing('Check lead access required');
+  if(id&&(!check||!canManage(check.mode))) return missing('Check management access required');
   const reminders=dailyReminders(check?[check]:db.checks);
   return head(check?'Daily reminders · '+ref(check):'Daily reminders',
     'Preview the daily email for each staff member with outstanding responses.',
@@ -175,14 +175,18 @@ function tasks() {
     ])));
 }
 function staffPage(isAdmin,id) {
-  if(isAdmin&&!admin()) return missing('Administrator access required');
+  if(isAdmin&&!canAdministerStaff()) return missing('Administrator access required');
   const records=db.users.filter(u=>(isAdmin||u.active==='Yes')&&(!filters.active||u.active===filters.active)&&matches(u.name,u.email,u.location));
   const u=get('users',id);
   if(id && (!u || (!isAdmin&&u.active!=='Yes'))) return missing();
-  if(id) return head(u.name,'Staff profile',group(link(isAdmin?'admin':'directory','Back to staff','button'),isAdmin?btn('staff','Edit staff',[id],'primary')+(u.active==='Yes'?btn('invite','Send setup link',[id]):''):'',isAdmin&&id!==db.actor?btn('toggle',u.active==='Yes'?'Disable':'Enable',[id]):''))+
+  const staffAction = (action, label, style) => isAdmin && bindings.allowedAction(action,[id])
+    ? btn(action,label,[id],style) : '';
+  if(id) return head(u.name,'Staff profile',group(link(isAdmin?'admin':'directory','Back to staff','button'),
+    staffAction('staff','Edit staff','primary'),staffAction('invite','Send setup link'),
+    staffAction('toggle',u.active==='Yes'?'Disable':'Enable'))) +
     panel('Contact details',facts(personFields.map(f=>[f.label,u[f.name]])))+
     (isAdmin?panel('Account details',facts([['Role',u.role],['Active',u.active],['DRC role',moduleRole(u,'DRC')],['IRC role',moduleRole(u,'IRC')],['Joined',u.joined],['Exited',u.exit]])):'');
-  return head(isAdmin?'Staff administration':'Staff directory',isAdmin?'Assign No access, Respondent or Check lead independently for DRC and IRC. Check leads manage checks and reports. Respondents submit their own answers when assigned.':'Find active colleagues and view their work contact details.',isAdmin?btn('staff','Add staff',[],'primary'):'')+
+  return head(isAdmin?'Staff administration':'Staff directory',isAdmin?'Manage staff accounts and send setup links.':'Find active colleagues and view their work contact details.',isAdmin?btn('staff','Add staff',[],'primary'):'')+
     '<div class="toolbar">'+search('Search staff',filters.search)+(isAdmin?filter('active',filters.active,[['','All staff'],['Yes','Active'],['No','Disabled']]):'')+'</div>'+
     panel('',table(['Name','Work email','Location',...(isAdmin?['Status','DRC role','IRC role','Account role']:[])],records.map(u=>[link((isAdmin?'admin':'directory')+'/'+u.id,u.name),esc(u.email),esc(u.location||'—'),...(isAdmin?[tag(u.active==='Yes'?'Active':'Disabled',u.active==='Yes'?'good':'neutral'),esc(moduleRole(u,'DRC')),esc(moduleRole(u,'IRC')),esc(u.role)]:[])])));
 }
@@ -200,13 +204,13 @@ function settings() {
       table(['Key','Label','Actions'],db[g].map(r=>[esc(r.key),esc(r.name),group(btn('reference','Edit',[g,r.id]),btn('remove','Remove',[g,r.id],'danger'))])))).join('')+'</div>';
 }
 function reportPage(id) {
-  if(!canStart()) return missing('Check lead access required');
+  if(!canStart()) return missing('Check management access required');
   if(!id) return head('Reports','Open completed checks and print their frozen report snapshots.')+
     panel('',table(['Check','Client','Mode','Responses','Ended','Report'],db.checks.filter(c=>c.closed&&canManage(c.mode)).sort((a,b)=>Number(Boolean(b.sample))-Number(Boolean(a.sample)) || b.ended.localeCompare(a.ended)).map(c=>[
       link(checkPath(c),ref(c)),esc(c.report.company.name),tag(c.mode),count(c)+' / '+c.expected,esc(c.ended),link('reports/'+c.id,c.sample?'Open '+c.mode+' sample':'Open report')
     ])));
   const source=get('checks',id);
-  if(source&&!canManage(source.mode)) return missing('Check lead access required');
+  if(source&&!canManage(source.mode)) return missing('Check management access required');
   if(!source?.closed||!source.report) return missing('A report is available once the check is ended.');
   const {check:c,company,people,parties,directors}=source.report;
   const mode=typeName(c.mode);
@@ -227,13 +231,16 @@ function reportPage(id) {
 }
 const missing = (label='Page not available') => head(label,'',link('home','Return to overview','button'));
 function render() {
-  const [page,id]=hash();
+  const [requestedPage,id]=hash();
+  const page=itAdmin() && requestedPage==='home' ? 'admin' : requestedPage;
   const label=nav.flatMap(([,links])=>links).find(([path])=>path===page)?.[1]||'Overview';
   $('crumb').textContent=label;
   $('identity').textContent=actor().name;
   $('nav').innerHTML=nav.map(([heading,links])=>{
     const available=links.filter(([path])=>{
-      if(['admin','settings'].includes(path)) return admin();
+      if(itAdmin()) return path==='admin'||path==='profile';
+      if(path==='admin') return canAdministerStaff();
+      if(path==='settings') return admin();
       if(path==='clients') return modes.some(canSee);
       if(path==='reports'||path==='reminders') return canStart();
       return true;
@@ -242,7 +249,8 @@ function render() {
     return '<h3>'+heading+'</h3>'+available.map(([path,name,icon])=>'<a href="#'+path+'"'+(page===path?' aria-current="page"':'')+'><span aria-hidden="true">'+icon+'</span>'+name+'</a>').join('');
   }).join('');
   const pages={home:overview,clients:()=>clientsPage(id),drc:()=>clientsPage(id),irc:()=>clientsPage(id),checks:()=>id?checkPage(id):checksPage(),tasks,reminders:()=>remindersPage(id),reports:()=>reportPage(id),directory:()=>staffPage(false,id),admin:()=>staffPage(true,id),profile,settings};
-  $('screen').innerHTML=active()&&Object.hasOwn(pages,page)?pages[page]():missing();
+  const allowedPage=!itAdmin()||page==='admin'||page==='profile';
+  $('screen').innerHTML=active()&&allowedPage&&Object.hasOwn(pages,page)?pages[page]():missing();
 }
 function downloadCsv() {
   const cols=clientFields;
@@ -270,12 +278,12 @@ const actions={
 function binding(state) {
   db=state;
   bindings=workflows(db,{openDialog,change(){}});
-  ({get, actor, admin, active, usersName, client, typeName, count, rate, state:checkState,
+  ({get, actor, admin, active, itAdmin, canAdministerStaff, canAddClient, usersName, client, typeName, count, rate, state:checkState,
     ref, modes, moduleRole, eligible, canManage, canSee, canStart, canRespond,
     field, required, choices, select, ircFields, clientFields, personFields, partyFields,
     directorFields, lookup, clientPath, checkPath, assert}=bindings);
 }
-let get, actor, admin, active, usersName, client, typeName, count, rate, checkState, ref, modes,
+let get, actor, admin, active, itAdmin, canAdministerStaff, canAddClient, usersName, client, typeName, count, rate, checkState, ref, modes,
   moduleRole, eligible, canManage, canSee, canStart, canRespond, field, required, choices,
   select, ircFields, clientFields, personFields, partyFields, directorFields, lookup,
   clientPath, checkPath, assert;
@@ -290,6 +298,7 @@ function openAction(name,args) {
     return;
   }
   if(Object.hasOwn(actions,name)){
+    if(name==='invite') assert(bindings.allowedAction(name,args),'You cannot send a setup link to this account.');
     actions[name](...args);
     if(name==='invite') pendingAction={name,args};
     return;

@@ -1,8 +1,23 @@
+export const drcQuestions = [
+  'Do you have dealings with the above organization and its related parties?',
+  'Are you aware of your colleagues’ connection with this entity / organization and its related parties?'
+];
+
+export const answerLabel = answer => answer==='1' ? 'Yes' : answer==='0' ? 'No' : 'Not recorded';
+
 export function workflows(db, {openDialog, change, mutating=false}) {
   const get = (group,id) => db[group].find(row => row.id === id);
   const actor = () => get('users',db.actor);
   const admin = () => actor()?.active === 'Yes' && actor().role === 'Administrator';
   const active = () => actor()?.active === 'Yes';
+  const itAdmin = () => active() && actor().role === 'IT Administrator';
+  const canAdministerStaff = () => admin() || itAdmin();
+  const staffRoles = ['Staff','Partner'];
+  const checkManagementRoles = ['Check lead','Check administrator'];
+  const canManageAccount = user => Boolean(user && (admin() || (itAdmin() && staffRoles.includes(user.role ?? 'Staff'))));
+  const canEditAccount = user => admin() || (itAdmin() && (!user ||
+    (canManageAccount(user) && modes.every(mode => !checkManagementRoles.includes(moduleRole(user,mode))))));
+  const canInvite = user => canManageAccount(user) && user.active === 'Yes';
   const today = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos'}).format(new Date());
   const usersName = id => get('users',id)?.name || 'Unknown staff member';
   const client = check => get('clients',check.client);
@@ -12,11 +27,12 @@ export function workflows(db, {openDialog, change, mutating=false}) {
   const state = check => check.closed ? 'Checked out' : count(check) ? 'Ongoing' : 'New';
   const ref = check => check.mode+'-'+(check.sample?'SAMPLE':String(check.number).padStart(3,'0'));
   const modes = ['DRC','IRC'];
-  const moduleRole = (user,mode) => mode==='DRC'
+  const moduleRole = (user,mode) => user.role==='IT Administrator' ? 'No access' : mode==='DRC'
     ? user.drcRole ?? (user.active==='Yes'?'Respondent':'No access')
     : user.ircRole ?? (user.active==='Yes'&&user.irc==='Yes'?'Respondent':'No access');
   const eligible = (user,mode) => user?.active === 'Yes' && moduleRole(user,mode)!=='No access';
-  const canManage = mode => modes.includes(mode) && (admin() || (active() && moduleRole(actor(),mode)==='Check lead'));
+  const canManage = mode => modes.includes(mode) && (admin() || (active() && checkManagementRoles.includes(moduleRole(actor(),mode))));
+  const canAddClient = () => admin() || (active() && modes.some(mode => moduleRole(actor(),mode)==='Check lead'));
   const canSee = mode => admin() || eligible(actor(),mode);
   const canStart = () => modes.some(canManage);
   const canRespond = check => !check.closed && eligible(actor(),check.mode) && check.roster.some(item => item.user === db.actor && !item.left);
@@ -76,7 +92,7 @@ export function workflows(db, {openDialog, change, mutating=false}) {
    field('reason','Reason','textarea',{required:true,max:2000})
   ];
   function checkForm(mode,owner,c) {
-    assert(canManage(mode),'Check lead access required.');
+    assert(canManage(mode),'Check management access required.');
     const defaults=c?{...client(c),...c}:{...owner,client:owner?.id};
     openDialog(c?'Edit '+ref(c):'Start '+mode+' check',checkFields(mode,!!c),defaults,v=>{
       const roster=db.users.filter(u=>eligible(u,mode)).map(u=>({user:u.id,joined:today()}));
@@ -96,12 +112,13 @@ export function workflows(db, {openDialog, change, mutating=false}) {
     assert(c,'Check not found.');
     assert(canSee(c.mode),'Module access required.');
     const previous=c.responses[db.actor];
+    const firstQuestion = c.mode==='DRC' ? drcQuestions[0] : 'Relationship or issue identified?';
     if(!canRespond(c)){
       assert(!mutating,'This check is closed or you are no longer eligible.');
       assert(previous,'You are not eligible for this check.');
       openDialog('Your response · '+ref(c),[
-        field('result','Answer 1 · '+(previous.a1==='1'?'Yes':'No')+(previous.d1?' · '+previous.d1:''),'info'),
-        ...(c.mode==='DRC'?[field('second','Answer 2 · '+(previous.a2==='1'?'Yes':'No')+(previous.d2?' · '+previous.d2:''),'info')]:[])
+        field('result',firstQuestion+' · '+answerLabel(previous.a1)+(previous.d1?' · '+previous.d1:''),'info'),
+        ...(c.mode==='DRC'?[field('second',drcQuestions[1]+' · '+answerLabel(previous.a2)+(previous.d2?' · '+previous.d2:''),'info')]:[])
       ],{},()=>{},'Done');
       return;
     }
@@ -112,9 +129,9 @@ export function workflows(db, {openDialog, change, mutating=false}) {
       field('context',[owner.name,c.engagement,c.mode==='IRC'?'Lookback from '+c.lookback:lookup(c.service)].filter(Boolean).join(' · '),'info'),
       ...(named?[field('parties','Related parties: '+named,'info')]:[]),
       ...(associated?[field('directors','Directors: '+associated,'info')]:[]),
-      select('a1',c.mode==='DRC'?'Answer 1':'Relationship or issue identified?',[['1','Yes'],['0','No']],required),
+      select('a1',firstQuestion,[['1','Yes'],['0','No']],required),
       field('d1','Details for Yes','textarea',{max:5000}),
-      ...(c.mode==='DRC'?[select('a2','Answer 2',[['1','Yes'],['0','No']],required),field('d2','Details for Yes','textarea',{max:5000})]:[])
+      ...(c.mode==='DRC'?[select('a2',drcQuestions[1],[['1','Yes'],['0','No']],required),field('d2','Details for Yes','textarea',{max:5000})]:[])
     ];
     openDialog((previous?'Edit response':'Respond')+' · '+ref(c),fields,previous||{},v=>{
       assert(canRespond(c),'This check is closed or you are no longer eligible.');
@@ -128,6 +145,10 @@ export function workflows(db, {openDialog, change, mutating=false}) {
   function updateStaff(u,v) {
     unique('users',u,'email',v.email);
     if(u?.id===db.actor) assert(v.active==='Yes'&&v.role==='Administrator','Your own administrator account must stay active.');
+    if(v.role==='IT Administrator'){
+      v.drcRole='No access';
+      v.ircRole='No access';
+    }
     if(v.active==='No'){
       v.drcRole='No access';
       v.ircRole='No access';
@@ -153,6 +174,7 @@ export function workflows(db, {openDialog, change, mutating=false}) {
     },
     client:id=>{
       const row=get('clients',id);
+      assert(!id||row,'Client not found.');
       openDialog(row?'Edit client':'Add client',clientFields,row||{},v=>{
         if(!row||row.name.toLowerCase()!==v.name.toLowerCase()) unique('clients',row,'name',v.name);
         if(v.website) assert(/^https?:\/\//i.test(v.website),'Enter a website beginning with https:// or http://.');
@@ -225,12 +247,14 @@ export function workflows(db, {openDialog, change, mutating=false}) {
     },
     staff:id=>{
       const u=get('users',id);
+      const accountRoles=admin()?['Administrator',...staffRoles,'IT Administrator']:staffRoles;
+      const moduleRoles=admin()?['No access','Respondent',...checkManagementRoles]:['No access','Respondent'];
       openDialog(u?'Edit staff':'Add staff',[
-        ...personFields,select('role','Account role',choices(['Administrator','Staff']),required),
+        ...personFields,select('role','Account role',choices(accountRoles),required),
         select('active','Active',yn,required),
-        ...modes.map(mode=>select(mode.toLowerCase()+'Role',mode+' role',choices(['No access','Respondent','Check lead']),required)),
+        ...modes.map(mode=>select(mode.toLowerCase()+'Role',mode+' role',choices(moduleRoles),required)),
         field('joined','Joined date','date'),field('exit','Exit date','date')
-      ],u?{...u,drcRole:moduleRole(u,'DRC'),ircRole:moduleRole(u,'IRC')}:{role:'Staff',active:'Yes',drcRole:'Respondent',ircRole:'No access'},v=>change('Staff saved.',()=>updateStaff(u,v)));
+      ],u?{...u,role:u.role??'Staff',drcRole:moduleRole(u,'DRC'),ircRole:moduleRole(u,'IRC')}:{role:'Staff',active:'Yes',drcRole:'Respondent',ircRole:'No access'},v=>change('Staff saved.',()=>updateStaff(u,v)));
     },
     toggle:id=>{
       const u=get('users',id);
@@ -270,17 +294,25 @@ export function workflows(db, {openDialog, change, mutating=false}) {
     assert(!id||row?.client===clientId,'This record belongs to a different client.');
     openDialog((row?'Edit ':'Add ')+name,fields,row||{},v=>change('Record saved.',()=>saveRow(g,row,{...v,client:clientId})));
   }
-  const regular=new Set(['respond','profile']);
   const checkActions=new Set(['editCheck','end','reopen','addRoster','removeRoster']);
   function allowedAction(name,args) {
     if(!active()) return false;
-    if(regular.has(name)||admin()) return true;
+    if(name==='invite') return canInvite(get('users',args[0]));
+    if(name==='staff') {
+      const target=get('users',args[0]);
+      return (!args[0]||Boolean(target)) && canEditAccount(target);
+    }
+    if(name==='toggle') return args[0]!==db.actor && canManageAccount(get('users',args[0]));
+    if(name==='profile'||admin()) return true;
+    if(itAdmin()) return false;
+    if(name==='respond') return true;
+    if(name==='client') return !args[0] && canAddClient();
     if(name==='start') return args[1] ? canManage(args[1]) : canStart();
     if(checkActions.has(name)) return canManage(get('checks',args[0])?.mode);
     if(name==='remove'&&args[0]==='checks') return canManage(get('checks',args[1])?.mode);
     return false;
   }
-  return {actions, allowedAction, get, actor, admin, active, usersName, client, typeName,
+  return {actions, allowedAction, get, actor, admin, active, itAdmin, canAdministerStaff, canAddClient, usersName, client, typeName,
     count, rate, state, ref, modes, moduleRole, eligible, canManage, canSee, canStart, canRespond,
     field, required, choices, select, ircFields, clientFields, personFields, partyFields,
     directorFields, lookup, clientPath, checkPath, assert, today};

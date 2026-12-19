@@ -5,7 +5,9 @@ import {connect} from './database.js';
 import {applyAction,publicState,RequestError} from './domain.js';
 import {digest,issueSetup,passwordHash,passwordMatches,pruneCredentials,randomToken,revoke,validEmail,validPassword,validToken} from './security.js';
 import {mailer} from './mail.js';
+import {workflows} from './public/workflows.js';
 import {originFor} from './config.js';
+import {queueDrcNotifications,startDrcNotificationWorker} from './drc-notifications.js';
 
 const publicDirectory=fileURLToPath(new URL('./public/',import.meta.url));
 
@@ -142,9 +144,10 @@ export function createApp({repo,origin,send,trustProxy=false}) {
     guard(send,503,'Configure mail delivery to send account setup links.');
     const invitation=await repo.write(state=>{
       const user=requireUser(req,state);
-      guard(user.role==='Administrator',403,'Administrator access required.');
-      const target=state.users.find(u=>u.id===req.body?.args?.[0]&&u.active==='Yes');
-      guard(target,422,'Select an active staff member.');
+      const {allowedAction}=workflows({...state,actor:user.id},{});
+      const targetId=req.body?.args?.[0];
+      guard(allowedAction('invite',[targetId]),403,'You cannot send a setup link to this account.');
+      const target=state.users.find(u=>u.id===targetId);
       return {email:target.email,token:issueSetup(state,target)};
     });
     try{await deliverSetup(invitation.email,invitation.token);}
@@ -152,7 +155,14 @@ export function createApp({repo,origin,send,trustProxy=false}) {
     res.json({message:'Setup link sent.'});
   });
   app.post('/api/action',async(req,res)=>{
-    const result=await repo.write(state=>applyAction(state,requireUser(req,state),req.body));
+    const result=await repo.write(state=>{
+      const action=applyAction(state,requireUser(req,state),req.body);
+      if(req.body.name==='start' && req.body.args[1]==='DRC'){
+        const count=queueDrcNotifications(state,action.target.slice('checks/'.length));
+        if(count) action.message+=' '+count+' notification'+(count===1?'':'s')+' queued.';
+      }
+      return action;
+    });
     res.json(result);
   });
   for(const asset of ['style.css','app.js','workflows.js','login.js']) app.get('/'+asset,(_req,res)=>res.sendFile(asset,{root:publicDirectory}));
@@ -171,8 +181,10 @@ export async function start(){
   if(existsSync(envPath)) process.loadEnvFile(envPath);
   const repo=connect();
   const origin=originFor();
-  const app=createApp({repo,origin,send:mailer(),trustProxy:process.env.TRUST_PROXY_LOOPBACK==='true'});
+  const send=mailer();
+  const app=createApp({repo,origin,send,trustProxy:process.env.TRUST_PROXY_LOOPBACK==='true'});
   await repo.read();
+  startDrcNotificationWorker(repo,send,origin);
   app.listen(Number(process.env.PORT||3000),process.env.HOST||'127.0.0.1',()=>console.log('Relationship Checks is ready.'));
 }
 

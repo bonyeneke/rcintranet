@@ -6,7 +6,7 @@ export class RequestError extends Error {
 }
 
 export function publicState(state,user) {
-  const {canSee,canManage}=workflows({...state,actor:user.id},{});
+  const {canSee,canManage,admin,canAdministerStaff}=workflows({...state,actor:user.id},{});
   const checks=state.checks.filter(check=>canSee(check.mode)).map(check=>{
     if(canManage(check.mode)) return check;
     const {report,responses,roster,...rest}=check;
@@ -14,12 +14,11 @@ export function publicState(state,user) {
       responses:Object.hasOwn(responses,user.id)?{[user.id]:responses[user.id]}:{},
       roster:roster.filter(entry=>entry.user===user.id)};
   });
-  const isAdmin=user.role==='Administrator';
   const hasModule=canSee('DRC')||canSee('IRC');
   return {actor:user.id,version:state.version,checks,clients:hasModule?state.clients:[],clientAliases:hasModule?state.clientAliases:undefined,
-    services:canSee('DRC')?state.services:[],types:isAdmin?state.types:[],parties:hasModule?state.parties:[],directors:canSee('DRC')?state.directors:[],
+    services:canSee('DRC')?state.services:[],types:admin()?state.types:[],parties:hasModule?state.parties:[],directors:canSee('DRC')?state.directors:[],
     users:state.users.map(({id,name,email,phone,location,active,role,drcRole,ircRole,irc,joined,exit})=>
-      isAdmin||id===user.id?{id,name,email,phone,location,active,role,drcRole,ircRole,irc,joined,exit}:
+      canAdministerStaff()||id===user.id?{id,name,email,phone,location,active,role,drcRole,ircRole,irc,joined,exit}:
         {id,name,email:active==='Yes'?email:undefined,phone:active==='Yes'?phone:undefined,location,active,drcRole,ircRole,irc})
   };
 }
