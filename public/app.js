@@ -19,11 +19,16 @@ const nav = [
  ['Records', [['clients','Clients','◫'],['directory','Staff directory','♙'],['profile','My profile','◉']]],
  ['Administration', [['admin','Staff administration','⚙'],['settings','Reference data','≡']]]
 ];
-const checkTable = rows => table(['Reference / client','Mode','Engagement','Started','Status','Responses'],rows.map(c=>[
- link(checkPath(c),ref(c))+'<br>'+esc(client(c)?.name),tag(c.mode),esc(c.engagement||lookup(c.service)||'—'),esc(c.started),
- tag(checkState(c),c.closed?'good':count(c)?'warn':'neutral'),count(c)+' / '+c.expected+
- '<div class="progress" role="progressbar" aria-label="Response completion" aria-valuenow="'+Math.min(100,rate(c)||0)+'"><i style="width:'+Math.min(100,rate(c)||0)+'%"></i></div>'
-]));
+const displayReference = check => check.mode!=='DRC'||canManage(check.mode) ? managementRef(check) : '';
+const checkTable = rows => table(['Client / reference','Mode','Engagement','Started','Status','Responses'],rows.map(c=>{
+  const reference=displayReference(c);
+  return [
+    link(checkPath(c),client(c)?.name||ref(c))+(reference?'<br><small class="muted">'+esc(reference)+'</small>':''),
+    tag(c.mode),esc(c.engagement||lookup(c.service)||'—'),esc(c.started),
+    tag(checkState(c),c.closed?'good':count(c)?'warn':'neutral'),count(c)+' / '+c.expected+
+    '<div class="progress" role="progressbar" aria-label="Response completion" aria-valuenow="'+Math.min(100,rate(c)||0)+'"><i style="width:'+Math.min(100,rate(c)||0)+'%"></i></div>'
+  ];
+}));
 let filters = Object.create(null);
 const filter = (name,value,options) => '<select aria-label="'+esc(name)+'" data-filter="'+name+'">'+options.map(([v,l])=>'<option value="'+esc(v)+'"'+(v===value?' selected':'')+'>'+esc(l)+'</option>').join('')+'</select>';
 const search = (placeholder,value) => '<input type="search" data-filter="search" aria-label="'+esc(placeholder)+'" placeholder="'+esc(placeholder)+'" value="'+esc(value||'')+'">';
@@ -60,7 +65,7 @@ function overview() {
   return '<section class="hero heading"><div><h1>Relationship Check Workspace</h1><p>Manage domestic and international independence checks.</p></div>'+
     (canStart()?btn('start','Start a check',[],'primary'):link('tasks','View response tasks','button primary'))+'</section>'+
     '<div class="metrics">'+metric('Open DRC checks',open.filter(c=>c.mode==='DRC').length)+metric('Open IRC checks',open.filter(c=>c.mode==='IRC').length)+metric('My pending responses',pending.length)+metric('Completed checks',visible.length-open.length)+'</div>'+
-    panel('Recent relationship checks',checkTable([...visible].sort((a,b)=>b.number-a.number).slice(0,6)))+
+    panel('Recent relationship checks',checkTable(visible.slice(0,6)))+
     '<div class="grid2">'+panel('Domestic relationship checks','<p>Manage domestic clients, engagement services, directors and staff responses.</p><p>'+(canSee('DRC')?link('clients','Browse clients'):'')+'</p>')+
     panel('International relationship checks','<p>Manage member-firm referrals, calendar lookback and eligible IRC responders.</p><p>'+(canSee('IRC')?link('clients','Browse clients'):'')+'</p>')+'</div>';
 }
@@ -101,11 +106,11 @@ function checksPage() {
     Ongoing:c=>!c.closed && count(c)>0 && count(c)<c.roster.filter(r=>!r.left).length,
     'Checked out':c=>c.closed
   };
-  const rows=db.checks.filter(c=>canSee(c.mode)&&(!filters.mode||c.mode===filters.mode)&&(!filters.state||buckets[filters.state](c))&&(!filters.service||c.service===filters.service)&&matches(ref(c),client(c)?.name,c.engagement,c.reason));
+  const rows=db.checks.filter(c=>canSee(c.mode)&&(!filters.mode||c.mode===filters.mode)&&(!filters.state||buckets[filters.state](c))&&(!filters.service||c.service===filters.service)&&matches(displayReference(c),client(c)?.name,c.engagement,c.reason));
   return head('Relationship checks','Review check status, response progress and engagement details.',canStart()?btn('start','Start a check',[],'primary'):'')+
     '<div class="toolbar">'+search('Search checks',filters.search)+filter('mode',filters.mode,[['','All modes'],...choices(['DRC','IRC'])])+
     filter('state',filters.state,[['','All statuses'],...choices(Object.keys(buckets))])+filter('service',filters.service,[['','All services'],...db.services.map(s=>[s.id,s.name])])+'</div>'+
-    panel('',checkTable([...rows].sort((a,b)=>b.number-a.number)));
+    panel('',checkTable(rows));
 }
 function checkPage(id) {
   const c=get('checks',id);
@@ -125,7 +130,8 @@ function checkPage(id) {
     r.left?tag('Removed','neutral'):c.responses[r.user]?tag('Responded','good'):eligible(get('users',r.user),c.mode)?tag('Pending','warn'):tag('Ineligible','neutral'),
     manage&&!c.closed&&!r.left?btn('removeRoster','Remove',[id,r.user]):'—'
   ]);
-  return head(ref(c)+' · '+owner.name,typeName(c.mode)+' relationship check',group(...buttons))+
+  const description=[typeName(c.mode)+' relationship check',displayReference(c)].filter(Boolean).join(' · ');
+  return head(owner.name,description,group(...buttons))+
     '<div class="metrics">'+metric('Status',checkState(c))+metric('Expected responses',c.expected)+metric('Total received',count(c))+metric('Completion rate',rate(c)===null?'—':rate(c)+'%')+'</div>'+
     '<div class="grid2">'+panel('Check information',facts([['Client',owner.name],['Engagement',c.engagement],['Reason',c.reason],[c.mode==='DRC'?'Service':'Calendar lookback',c.mode==='DRC'?lookup(c.service):c.lookback],...(c.mode==='IRC'?ircFields.map(f=>[f.label,c[f.name]??owner[f.name]]):[]),['Started',c.started+' · '+usersName(c.startedBy)],['Ended',c.ended?c.ended+' · '+usersName(c.endedBy):'']])+'<p>'+link(clientPath(owner),'Open client record')+'</p>')+
     panel('Client associations',table(['Name','Relationship','Location'],db.parties.filter(p=>p.client===owner.id).map(p=>[esc(p.name),esc(p.relation),esc(p.location)]))+
@@ -151,7 +157,7 @@ function remindersPage(id) {
   const check=id?get('checks',id):null;
   if(id&&(!check||!canManage(check.mode))) return missing('Check management access required');
   const reminders=dailyReminders(check?[check]:db.checks);
-  return head(check?'Daily reminders · '+ref(check):'Daily reminders',
+  return head(check?'Daily reminders · '+managementRef(check):'Daily reminders',
     'Preview the daily email for each staff member with outstanding responses.',
     check?group(link(checkPath(check),'Back to check','button'),link('reminders','All daily reminders','button')):'')+
     '<p class="notice">The scheduled job sends daily reminders when mail and scheduling are configured.</p>'+
@@ -207,7 +213,7 @@ function reportPage(id) {
   if(!canStart()) return missing('Check management access required');
   if(!id) return head('Reports','Open completed checks and print their frozen report snapshots.')+
     panel('',table(['Check','Client','Mode','Responses','Ended','Report'],db.checks.filter(c=>c.closed&&canManage(c.mode)).sort((a,b)=>Number(Boolean(b.sample))-Number(Boolean(a.sample)) || b.ended.localeCompare(a.ended)).map(c=>[
-      link(checkPath(c),ref(c)),esc(c.report.company.name),tag(c.mode),count(c)+' / '+c.expected,esc(c.ended),link('reports/'+c.id,c.sample?'Open '+c.mode+' sample':'Open report')
+      link(checkPath(c),managementRef(c)),esc(c.report.company.name),tag(c.mode),count(c)+' / '+c.expected,esc(c.ended),link('reports/'+c.id,c.sample?'Open '+c.mode+' sample':'Open report')
     ])));
   const source=get('checks',id);
   if(source&&!canManage(source.mode)) return missing('Check management access required');
@@ -218,7 +224,7 @@ function reportPage(id) {
     const details=[r.a1==='1'?r.d1:'',c.mode==='DRC'&&r.a2==='1'?r.d2:''].filter(Boolean);
     return details.length?['<section class="disclosure"><h4>'+esc(people[id])+'</h4>'+details.map(text=>'<p>'+esc(text)+'</p>').join('')+'</section>']:[];
   });
-  return head(ref(c)+' report','Frozen at check closure · Saved report snapshot',group(link('reports','All reports','button'),btn('print','Print / Save PDF',[],'primary')))+
+  return head(managementRef(source)+' report','Frozen at check closure · Saved report snapshot',group(link('reports','All reports','button'),btn('print','Print / Save PDF',[],'primary')))+
     '<article class="report-page"><div class="report-brand">Grant Thornton Nigeria</div><h2>MEMO</h2><h3>Report of the '+mode.toLowerCase()+' relationship check for '+esc(company.name)+'</h3>'+
     facts([['From',mode+' Relationship Checks Contact'],['To',company.partner||'Engagement Partner'],['Date',c.ended]])+
     '<p>Please find below the outcome of the '+mode.toLowerCase()+' relationship check conducted for the above entity.</p><div class="notice">'+
@@ -279,11 +285,11 @@ function binding(state) {
   db=state;
   bindings=workflows(db,{openDialog,change(){}});
   ({get, actor, admin, active, itAdmin, canAdministerStaff, canAddClient, usersName, client, typeName, count, rate, state:checkState,
-    ref, modes, moduleRole, eligible, canManage, canSee, canStart, canRespond,
+    ref, managementRef, modes, moduleRole, eligible, canManage, canSee, canStart, canRespond,
     field, required, choices, select, ircFields, clientFields, personFields, partyFields,
     directorFields, lookup, clientPath, checkPath, assert}=bindings);
 }
-let get, actor, admin, active, itAdmin, canAdministerStaff, canAddClient, usersName, client, typeName, count, rate, checkState, ref, modes,
+let get, actor, admin, active, itAdmin, canAdministerStaff, canAddClient, usersName, client, typeName, count, rate, checkState, ref, managementRef, modes,
   moduleRole, eligible, canManage, canSee, canStart, canRespond, field, required, choices,
   select, ircFields, clientFields, personFields, partyFields, directorFields, lookup,
   clientPath, checkPath, assert;

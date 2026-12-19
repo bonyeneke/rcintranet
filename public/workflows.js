@@ -5,6 +5,17 @@ export const drcQuestions = [
 
 export const answerLabel = answer => answer==='1' ? 'Yes' : answer==='0' ? 'No' : 'Not recorded';
 
+export const drcReferenceFormat = 2;
+
+export function drcReference(check, clientName) {
+  const firstWord = (clientName ?? '').normalize('NFKD').toUpperCase()
+    .trim().split(/\s+/,1)[0];
+  const prefix = firstWord.match(/[\p{L}\p{N}]/gu)?.slice(0,4).join('') || 'DRC';
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(check.started) ? check.started.replaceAll('-','') : 'UNDATED';
+  const sequence = Number.isSafeInteger(check.number) ? String(check.number).padStart(3,'0') : check.id;
+  return [prefix,date,sequence].join('-');
+}
+
 export function workflows(db, {openDialog, change, mutating=false}) {
   const get = (group,id) => db[group].find(row => row.id === id);
   const actor = () => get('users',db.actor);
@@ -25,7 +36,9 @@ export function workflows(db, {openDialog, change, mutating=false}) {
   const count = check => check.responseCount ?? Object.keys(check.responses).length;
   const rate = check => check.expected ? Math.round(count(check)/check.expected*100) : null;
   const state = check => check.closed ? 'Checked out' : count(check) ? 'Ongoing' : 'New';
-  const ref = check => check.mode+'-'+(check.sample?'SAMPLE':String(check.number).padStart(3,'0'));
+  const ref = check => check.mode==='DRC' ? 'Domestic relationship check'
+    : check.mode+'-'+(check.sample?'SAMPLE':String(check.number).padStart(3,'0'));
+  const managementRef = check => check.mode==='DRC' ? check.reference : ref(check);
   const modes = ['DRC','IRC'];
   const moduleRole = (user,mode) => user.role==='IT Administrator' ? 'No access' : mode==='DRC'
     ? user.drcRole ?? (user.active==='Yes'?'Respondent':'No access')
@@ -94,7 +107,7 @@ export function workflows(db, {openDialog, change, mutating=false}) {
   function checkForm(mode,owner,c) {
     assert(canManage(mode),'Check management access required.');
     const defaults=c?{...client(c),...c}:{...owner,client:owner?.id};
-    openDialog(c?'Edit '+ref(c):'Start '+mode+' check',checkFields(mode,!!c),defaults,v=>{
+    openDialog(c?'Edit '+managementRef(c):'Start '+mode+' check',checkFields(mode,!!c),defaults,v=>{
       const roster=db.users.filter(u=>eligible(u,mode)).map(u=>({user:u.id,joined:today()}));
       if(c && count(c) && v.service!==c.service && mode==='DRC') throw Error('Service is locked once a response exists.');
       if(!c) assert(get('clients',v.client),'Select a client.');
@@ -102,6 +115,10 @@ export function workflows(db, {openDialog, change, mutating=false}) {
         const expected=v.expected?Number(v.expected):(c?c.roster.filter(r=>!r.left&&eligible(get('users',r.user),mode)).length:roster.length);
         if(c){Object.assign(c,v,{expected});return;}
         const check={id:uid(),number:db.next++,mode,...v,expected,started:today(),startedBy:db.actor,closed:false,roster,responses:{}};
+        if(mode==='DRC'){
+          check.reference=drcReference(check,get('clients',v.client).name);
+          check.referenceFormat=drcReferenceFormat;
+        }
         db.checks.push(check);
         return checkPath(check);
       });
@@ -112,17 +129,18 @@ export function workflows(db, {openDialog, change, mutating=false}) {
     assert(c,'Check not found.');
     assert(canSee(c.mode),'Module access required.');
     const previous=c.responses[db.actor];
+    const owner=client(c);
+    const responseLabel=c.mode==='DRC' ? owner?.name || ref(c) : ref(c);
     const firstQuestion = c.mode==='DRC' ? drcQuestions[0] : 'Relationship or issue identified?';
     if(!canRespond(c)){
       assert(!mutating,'This check is closed or you are no longer eligible.');
       assert(previous,'You are not eligible for this check.');
-      openDialog('Your response · '+ref(c),[
+      openDialog('Your response · '+responseLabel,[
         field('result',firstQuestion+' · '+answerLabel(previous.a1)+(previous.d1?' · '+previous.d1:''),'info'),
         ...(c.mode==='DRC'?[field('second',drcQuestions[1]+' · '+answerLabel(previous.a2)+(previous.d2?' · '+previous.d2:''),'info')]:[])
       ],{},()=>{},'Done');
       return;
     }
-    const owner=client(c);
     const named=db.parties.filter(r=>r.client===c.client).map(r=>r.name+(r.location?' ('+r.location+')':'')).join(', ');
     const associated= c.mode==='DRC' ? db.directors.filter(r=>r.client===c.client).map(r=>r.name).join(', ') : '';
     const fields=[
@@ -133,7 +151,7 @@ export function workflows(db, {openDialog, change, mutating=false}) {
       field('d1','Details for Yes','textarea',{max:5000}),
       ...(c.mode==='DRC'?[select('a2',drcQuestions[1],[['1','Yes'],['0','No']],required),field('d2','Details for Yes','textarea',{max:5000})]:[])
     ];
-    openDialog((previous?'Edit response':'Respond')+' · '+ref(c),fields,previous||{},v=>{
+    openDialog((previous?'Edit response':'Respond')+' · '+responseLabel,fields,previous||{},v=>{
       assert(canRespond(c),'This check is closed or you are no longer eligible.');
       assert(v.a1!=='1'||v.d1,'Add details for the first Yes answer.');
       assert(c.mode!=='DRC'||v.a2!=='1'||v.d2,'Add details for the second Yes answer.');
@@ -313,7 +331,7 @@ export function workflows(db, {openDialog, change, mutating=false}) {
     return false;
   }
   return {actions, allowedAction, get, actor, admin, active, itAdmin, canAdministerStaff, canAddClient, usersName, client, typeName,
-    count, rate, state, ref, modes, moduleRole, eligible, canManage, canSee, canStart, canRespond,
+    count, rate, state, ref, managementRef, modes, moduleRole, eligible, canManage, canSee, canStart, canRespond,
     field, required, choices, select, ircFields, clientFields, personFields, partyFields,
     directorFields, lookup, clientPath, checkPath, assert, today};
 }
