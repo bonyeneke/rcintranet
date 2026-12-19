@@ -1,15 +1,39 @@
-import {workflows} from './public/workflows.js';
+import {drcReference,drcReferenceFormat,workflows} from './public/workflows.js';
 import {validEmail,revoke} from './security.js';
 
 export class RequestError extends Error {
   constructor(status,message){super(message);this.status=status;}
 }
 
+function legacyDrcReference(check,state) {
+  const company=check.report?.company ?? state.clients.find(client=>client.id===check.client);
+  return drcReference(check,company?.name);
+}
+
+export const needsDrcReference = check =>
+  check.mode==='DRC' && (!check.reference || check.referenceFormat!==drcReferenceFormat);
+
+export function initializeDrcReferences(state) {
+  for(const check of state.checks){
+    if(!needsDrcReference(check)) continue;
+    check.reference=legacyDrcReference(check,state);
+    check.referenceFormat=drcReferenceFormat;
+  }
+}
+
 export function publicState(state,user) {
   const {canSee,canManage,admin,canAdministerStaff}=workflows({...state,actor:user.id},{});
-  const checks=state.checks.filter(check=>canSee(check.mode)).map(check=>{
-    if(canManage(check.mode)) return check;
+  const checks=state.checks.filter(check=>canSee(check.mode)).sort((a,b)=>b.number-a.number).map(check=>{
+    if(canManage(check.mode)){
+      if(needsDrcReference(check)) return {...check,reference:legacyDrcReference(check,state)};
+      return check;
+    }
     const {report,responses,roster,...rest}=check;
+    if(check.mode==='DRC'){
+      delete rest.reference;
+      delete rest.referenceFormat;
+      delete rest.number;
+    }
     return {...rest,responseCount:Object.keys(responses).length,
       responses:Object.hasOwn(responses,user.id)?{[user.id]:responses[user.id]}:{},
       roster:roster.filter(entry=>entry.user===user.id)};

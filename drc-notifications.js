@@ -75,12 +75,11 @@ function notificationMessage(workspace, job, origin, time) {
 
   const check = workspace.checks.find(item => item.id === job.checkId);
   if (!check || !canRespond(check) || Object.hasOwn(check.responses,job.userId)) return;
-  const reference = ref(check);
   return {
     to: user.email,
-    subject: 'New domestic relationship check: ' + reference,
-    text: 'Hello ' + user.name + ',\n\nYou have been assigned to ' + reference +
-      '. Sign in to review the check and submit your response.\n\n' +
+    subject: 'New domestic relationship check',
+    text: 'Hello ' + user.name + ',\n\nYou have been assigned a domestic relationship check.' +
+      ' Sign in to review the check and submit your response.\n\n' +
       origin + '/#checks/' + check.id + '\n\nRelationship Checks Team'
   };
 }

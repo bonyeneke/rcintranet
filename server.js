@@ -2,7 +2,7 @@ import express from 'express';
 import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {connect} from './database.js';
-import {applyAction,publicState,RequestError} from './domain.js';
+import {applyAction,initializeDrcReferences,needsDrcReference,publicState,RequestError} from './domain.js';
 import {digest,issueSetup,passwordHash,passwordMatches,pruneCredentials,randomToken,revoke,validEmail,validPassword,validToken} from './security.js';
 import {mailer} from './mail.js';
 import {workflows} from './public/workflows.js';
@@ -183,7 +183,10 @@ export async function start(){
   const origin=originFor();
   const send=mailer();
   const app=createApp({repo,origin,send,trustProxy:process.env.TRUST_PROXY_LOOPBACK==='true'});
-  await repo.read();
+  const workspace=await repo.read();
+  if(workspace.checks.some(needsDrcReference)){
+    await repo.write(initializeDrcReferences);
+  }
   startDrcNotificationWorker(repo,send,origin);
   app.listen(Number(process.env.PORT||3000),process.env.HOST||'127.0.0.1',()=>console.log('Relationship Checks is ready.'));
 }
