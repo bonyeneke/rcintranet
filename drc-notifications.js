@@ -4,6 +4,7 @@ const sendIntervalMs = 2_000;
 const interruptedAfterMs = 120_000;
 const maxAttempts = 5;
 const reminderStartHour = '08';
+const calendarDayMs = 86_400_000;
 const lagosTime = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', hourCycle: 'h23'
@@ -14,35 +15,49 @@ function localTime(time) {
   return {day: parts.year+'-'+parts.month+'-'+parts.day, hour: parts.hour};
 }
 
-function outstandingChecks(workspace, userId, canRespond) {
-  return workspace.checks.filter(check=>canRespond(check) && !Object.hasOwn(check.responses,userId));
+function outstandingChecks(workspace, userId, canRespond, throughDay) {
+  return workspace.checks.filter(check=>canRespond(check) && !Object.hasOwn(check.responses,userId) &&
+    (!throughDay || check.started <= throughDay));
 }
 
 export async function queueDailyReminders(repo, time = Date.now()) {
   const {day,hour} = localTime(time);
-  if (hour < reminderStartHour) return;
+  const catchUp = hour < reminderStartHour;
+  const dueDay = catchUp
+    ? new Date(Date.parse(day + 'T00:00:00Z') - calendarDayMs).toISOString().slice(0,10)
+    : day;
   const workspace = await repo.read();
-  if (workspace.drcNotifications?.reminderDay >= day) return;
+  const lastRun = workspace.drcNotifications?.reminderDay;
+  if ((catchUp && !lastRun) || lastRun >= dueDay) return;
 
-  await repo.write(state => {
+  const queued = await repo.write(state => {
     const queue = state.drcNotifications ??= {jobs: [], nextSendAt: 0};
-    if (queue.reminderDay >= day) return;
+    if ((catchUp && !queue.reminderDay) || queue.reminderDay >= dueDay) return;
     state.deliveries ??= {};
-    queue.reminderDay = day;
+    queue.reminderDay = dueDay;
     for (const job of queue.jobs) {
-      if (job.reminderDay && job.status === 'queued') setNotificationStatus(state,job,'skipped',time);
+      if (job.reminderDay && job.reminderDay < day && job.status === 'queued') {
+        setNotificationStatus(state,job,'skipped',time);
+      }
     }
-    queue.jobs = queue.jobs.filter(job => !job.reminderDay || job.status === 'sending');
+    queue.jobs = queue.jobs.filter(job => !job.reminderDay || job.reminderDay >= day || job.status === 'sending');
+    let count = 0;
     for (const user of state.users) {
       if (user.active !== 'Yes' || !user.email) continue;
       const key = day+':'+user.id;
       if (Object.hasOwn(state.deliveries,key)) continue;
       const {canRespond} = workflows({...state, actor: user.id}, {});
-      if (!outstandingChecks(state,user.id,canRespond).length) continue;
-      queue.jobs.push({userId: user.id, reminderDay: day, status: 'queued', attempts: 0});
+      const throughDay = catchUp ? dueDay : undefined;
+      if (!outstandingChecks(state,user.id,canRespond,throughDay).length) continue;
+      queue.jobs.push({userId: user.id, reminderDay: day, throughDay, status: 'queued', attempts: 0});
       state.deliveries[key] = {status: 'queued', at: new Date(time).toISOString()};
+      count++;
     }
+    return count;
   });
+  if (queued !== undefined) {
+    console.info('Relationship check reminders:', dueDay, catchUp ? 'catch-up' : 'scheduled', 'queued:', queued);
+  }
 }
 
 function setNotificationStatus(workspace, job, status, time, messageId) {
@@ -62,7 +77,7 @@ function notificationMessage(workspace, job, origin, time) {
   const {canRespond, ref} = workflows({...workspace, actor: job.userId}, {});
   if (job.reminderDay) {
     if (job.reminderDay !== localTime(time).day) return;
-    const checks = outstandingChecks(workspace,job.userId,canRespond);
+    const checks = outstandingChecks(workspace,job.userId,canRespond,job.throughDay);
     if (!checks.length) return;
     const links = checks.map(check => ref(check) + '\n' + origin + '/#checks/' + check.id);
     return {
